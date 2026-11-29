@@ -17,10 +17,10 @@ def create_oauth_state(
 ) -> tuple[str, str]:
 
     if purpose == OAuthPurpose.LOGIN and user_id is not None:
-        raise InvalidOAuthStateError()
+        raise InvalidOAuthStateError("Login purpose should not have a user_id.")
 
     if purpose == OAuthPurpose.CONNECT and user_id is None:
-        raise InvalidOAuthStateError()
+        raise InvalidOAuthStateError("CONNECT purpose should have a user_id.")
 
     state = secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
@@ -57,10 +57,10 @@ def consume_oauth_state(
 ) -> tuple[int | None, str]:
 
     if not state or not browser_state:
-        raise InvalidOAuthStateError()
+        raise InvalidOAuthStateError("Missing state or browser state.")
 
     if not secrets.compare_digest(state.encode(), browser_state.encode()):
-        raise InvalidOAuthStateError()
+        raise InvalidOAuthStateError("State and cookie mismatch.")
 
     state_hash = hashlib.sha256(state.encode()).hexdigest()
 
@@ -73,13 +73,11 @@ def consume_oauth_state(
 
         now = datetime.now(UTC)
 
-        if (
-            oauth_state is None
-            or oauth_state.used_at is not None
-            or oauth_state.expires_at <= now
-            or oauth_state.purpose != expected_purpose
-        ):
-            raise InvalidOAuthStateError()
+        if not state or not browser_state:
+            raise InvalidOAuthStateError("Missing state or browser state.")
+
+        if not secrets.compare_digest(state.encode(), browser_state.encode()):
+            raise InvalidOAuthStateError("State and cookie mismatch.")
 
         user_id = oauth_state.user_id
 

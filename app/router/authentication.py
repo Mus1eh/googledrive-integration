@@ -103,13 +103,13 @@ def google_login_callback(
 ) -> TokenResponse:
 
     if error:
-        raise GoogleOAuthExchangeError()
+        raise GoogleOAuthExchangeError("error in google oauth callback")
 
     if not state or not oauth_state:
-        raise InvalidOAuthStateError()
+        raise InvalidOAuthStateError("missing state or oauth_state cookie")
 
     if not code:
-        raise GoogleOAuthExchangeError()
+        raise GoogleOAuthExchangeError("missing code in google oauth callback")
 
     tokens = login_with_google(
         db=db,
