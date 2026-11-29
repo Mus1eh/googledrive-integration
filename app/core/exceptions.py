@@ -112,3 +112,11 @@ class GoogleAccountLinkRequiredError(ConflictError):
 
 class GoogleOAuthExchangeError(BadRequestError):
     default_detail = "Unable to exchange Google authorization code."
+
+
+class GoogleRefreshTokenMissingError(BadRequestError):
+    default_detail = "Google refresh token is missing."
+
+
+class GoogleDrivePermissionError(ForbiddenError):
+    default_detail = "Required Google Drive permissions were not granted."
