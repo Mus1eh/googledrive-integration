@@ -7,7 +7,9 @@ from app.core.enums import OAuthPurpose
 from app.core.exceptions import GoogleOAuthExchangeError, InvalidOAuthStateError
 from app.dependencies.authentication import CurrentUser, DBSession
 from app.integrations.google.oauth import generate_authorization_url
+from app.schemas.drive import DriveFileListResponse
 from app.schemas.google import GoogleAccountResponse, GoogleConnectResponse
+from app.services.drive.files import list_google_files
 from app.services.google_accounts.connect import connect_google_account
 from app.services.google_accounts.oauth_state import create_oauth_state
 
@@ -95,3 +97,24 @@ def google_callback(
     response.headers["Cache-Control"] = "no-store"
 
     return GoogleAccountResponse.model_validate(google_account)
+
+
+@router.get(
+    "/accounts/{google_account_id}/files",
+    response_model=DriveFileListResponse,
+)
+def get_google_files(
+    google_account_id: int,
+    db: DBSession,
+    current_user: CurrentUser,
+    page_size: Annotated[int, Query(ge=1, le=100)] = 100,
+    page_token: Annotated[str | None, Query()] = None,
+) -> DriveFileListResponse:
+
+    return list_google_files(
+        db=db,
+        user_id=current_user.id,
+        google_account_id=google_account_id,
+        page_size=page_size,
+        page_token=page_token,
+    )

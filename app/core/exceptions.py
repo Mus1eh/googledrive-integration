@@ -120,3 +120,29 @@ class GoogleRefreshTokenMissingError(BadRequestError):
 
 class GoogleDrivePermissionError(ForbiddenError):
     default_detail = "Required Google Drive permissions were not granted."
+
+
+class GoogleAccountNotFoundError(NotFoundError):
+    default_detail = "Google account not found."
+
+
+class GoogleReconnectionRequiredError(ConflictError):
+    default_detail = "Google account authorization expired. Please reconnect."
+
+
+class GoogleTokenRefreshError(BadRequestError):
+    status_code = 502
+    default_detail = "Unable to refresh Google access token."
+
+
+class GoogleDriveAPIError(AppError):
+    status_code = 502
+    default_detail = "Google Drive API request failed."
+
+
+class GoogleDriveAccessDeniedError(ForbiddenError):
+    default_detail = "Access to the Google Drive resource was denied."
+
+
+class GoogleDriveFileNotFoundError(NotFoundError):
+    default_detail = "Google Drive file or folder not found."
