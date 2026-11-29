@@ -146,3 +146,12 @@ class GoogleDriveAccessDeniedError(ForbiddenError):
 
 class GoogleDriveFileNotFoundError(NotFoundError):
     default_detail = "Google Drive file or folder not found."
+
+
+class GoogleDriveDownloadNotSupportedError(BadRequestError):
+    default_detail = "Downloading this Google Drive resource is not supported."
+
+
+class GoogleDriveDownloadTooLargeError(PayloadTooLargeError):
+    status_code = 413
+    default_detail = "File exceeds the maximum allowed download size."

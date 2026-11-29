@@ -1,6 +1,8 @@
+from dataclasses import dataclass
 from datetime import datetime
+from typing import BinaryIO
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class DriveFileResponse(BaseModel):
@@ -29,3 +31,24 @@ class DriveFileListResponse(BaseModel):
         default=None,
         validation_alias="nextPageToken",
     )
+
+
+class DriveFolderCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+    parent_id: str = Field(default="root", min_length=1)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, v: str) -> str:
+        if isinstance(v, str):
+            return v.strip()
+
+        return v
+
+
+@dataclass
+class DriveDownloadResult:
+    file: BinaryIO
+    filename: str
+    mime_type: str
+    size: int
