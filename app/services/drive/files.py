@@ -17,12 +17,14 @@ from app.integrations.google.drive import (
     download_drive_file,
     get_drive_files,
     list_drive_files,
+    rename_drive_file,
     upload_drive_file,
 )
 from app.schemas.drive import (
     DriveDownloadResult,
     DriveFileListResponse,
     DriveFileResponse,
+    DriveRenameRequest,
 )
 from app.services.google_accounts.refresh import get_valid_google_credentials
 
@@ -178,3 +180,27 @@ def download_google_file(
     except Exception:
         destination.close()
         raise
+
+
+def rename_google_file(
+    db: Session,
+    user_id: int,
+    google_account_id: int,
+    file_id: str,
+    data: DriveRenameRequest,
+) -> DriveFileResponse:
+
+    credentials = get_valid_google_credentials(
+        db=db,
+        user_id=user_id,
+        google_account_id=google_account_id,
+    )
+
+    with build_drive_client(credentials) as client:
+        result = rename_drive_file(
+            client=client,
+            file_id=file_id,
+            name=data.name,
+        )
+
+    return DriveFileResponse.model_validate(result)
