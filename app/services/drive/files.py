@@ -7,6 +7,7 @@ from app.core.exceptions import (
     BadRequestError,
     GoogleDriveDownloadNotSupportedError,
     GoogleDriveDownloadTooLargeError,
+    InvalidDriveDestinationError,
     PayloadTooLargeError,
 )
 from app.core.limits import MAX_DOWNLOAD_SIZE, MAX_UPLOAD_SIZE
@@ -17,6 +18,7 @@ from app.integrations.google.drive import (
     download_drive_file,
     get_drive_files,
     list_drive_files,
+    move_drive_file,
     rename_drive_file,
     upload_drive_file,
 )
@@ -24,6 +26,7 @@ from app.schemas.drive import (
     DriveDownloadResult,
     DriveFileListResponse,
     DriveFileResponse,
+    DriveMoveRequest,
     DriveRenameRequest,
 )
 from app.services.google_accounts.refresh import get_valid_google_credentials
@@ -204,3 +207,53 @@ def rename_google_file(
         )
 
     return DriveFileResponse.model_validate(result)
+
+
+def move_google_file(
+    db: Session,
+    user_id: int,
+    google_account_id: int,
+    file_id: str,
+    data: DriveMoveRequest,
+) -> DriveFileResponse:
+
+    credentials = get_valid_google_credentials(
+        db=db,
+        user_id=user_id,
+        google_account_id=google_account_id,
+    )
+
+    with build_drive_client(credentials) as client:
+        metadata = get_drive_files(
+            client=client,
+            files_id=data.parent_id,
+        )
+
+        file = DriveFileResponse.model_validate(metadata)
+
+        destination_metadata = get_drive_files(
+            client=client,
+            files_id=file_id,
+        )
+
+        destination = DriveFileResponse.model_validate(destination_metadata)
+
+        if destination.mime_type != FOLDER_MIME_TYPE:
+            raise InvalidDriveDestinationError()
+
+        if file.id == destination.id:
+            raise InvalidDriveDestinationError(
+                "The destination folder cannot be the same as the file."
+            )
+
+        if destination in file.parents:
+            return file
+
+        result = move_drive_file(
+            client=client,
+            file_id=file_id,
+            parent_id=data.parent_id,
+            previous_parents=file.parents,
+        )
+
+        return DriveFileResponse.model_validate(result)

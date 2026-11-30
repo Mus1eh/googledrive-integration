@@ -26,6 +26,7 @@ from app.schemas.drive import (
     DriveFileListResponse,
     DriveFileResponse,
     DriveFolderCreate,
+    DriveMoveRequest,
     DriveRenameRequest,
 )
 from app.schemas.google import (
@@ -36,6 +37,7 @@ from app.services.drive.files import (
     download_google_file,
     get_google_files,
     list_google_files,
+    move_google_file,
     rename_google_file,
     upload_google_file,
 )
@@ -295,6 +297,26 @@ def rename_google_drive_file(
     current_user: CurrentUser,
 ) -> DriveRenameRequest:
     return rename_google_file(
+        db=db,
+        user_id=current_user.id,
+        google_account_id=google_account_id,
+        file_id=file_id,
+        data=data,
+    )
+
+
+@router.patch(
+    "/accounts/{google_account_id}/files/{file_id}/move",
+    response_model=DriveFileResponse,
+)
+def move_google_drive_file(
+    google_account_id: int,
+    file_id: str,
+    data: DriveMoveRequest,
+    db: DBSession,
+    current_user: CurrentUser,
+) -> DriveFileResponse:
+    return move_google_file(
         db=db,
         user_id=current_user.id,
         google_account_id=google_account_id,

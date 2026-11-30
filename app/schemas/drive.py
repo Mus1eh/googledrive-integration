@@ -23,6 +23,7 @@ class DriveFileResponse(BaseModel):
         default=None,
         validation_alias="webViewLink",
     )
+    trashed: bool = False
 
 
 class DriveFileListResponse(BaseModel):
@@ -60,6 +61,20 @@ class DriveRenameRequest(BaseModel):
     @field_validator("name", mode="before")
     @classmethod
     def validate_name(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+
+        return value
+
+
+class DriveMoveRequest(BaseModel):
+    parent_id: str = Field(
+        min_length=1,
+    )
+
+    @field_validator("parent_id", mode="before")
+    @classmethod
+    def validate_parent_id(cls, value):
         if isinstance(value, str):
             return value.strip()
 

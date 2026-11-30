@@ -6,7 +6,9 @@ from sqlalchemy import (
     Boolean,
     DateTime,
     ForeignKey,
+    Index,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -26,9 +28,14 @@ class DriveFile(Base):
             "google_file_id",
             name="uq_google_account_file",
         ),
+        Index(
+            "ix_drive_files_account_parent",
+            "google_account_id",
+            "parent_id",
+        ),
     )
 
-    id: Mapped[int] = mapped_column(primary_key=True, index=True)
+    id: Mapped[int] = mapped_column(primary_key=True)
 
     google_account_id: Mapped[int] = mapped_column(
         ForeignKey("google_accounts.id", ondelete="CASCADE"),
@@ -42,7 +49,7 @@ class DriveFile(Base):
     )
 
     name: Mapped[str] = mapped_column(
-        String(255),
+        Text,
         nullable=False,
     )
 
@@ -92,3 +99,5 @@ class DriveFile(Base):
         DateTime(timezone=True),
         nullable=True,
     )
+
+    web_view_link: Mapped[str | None] = mapped_column(Text, nullable=True)

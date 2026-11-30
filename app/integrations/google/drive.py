@@ -16,7 +16,7 @@ from app.core.limits import CHUNK_SIZE, MAX_DOWNLOAD_SIZE
 from app.integrations.google.errors import handle_drive_error
 
 DRIVE_FILES_FIELDS = (
-    "id,name,mimeType,size,parents,createdTime,modifiedTime,webViewLink"
+    "id,name,mimeType,size,parents,createdTime,modifiedTime,webViewLink,trashed"
 )
 FOLDER_MIME_TYPE = "application/vnd.google-apps.folder"
 
@@ -206,6 +206,29 @@ def rename_drive_file(
             .update(
                 fileId=file_id,
                 body={"name": name},
+                fields=DRIVE_FILES_FIELDS,
+            )
+            .execute()
+        )
+
+    except HttpError as exc:
+        handle_drive_error(exc)
+
+
+def move_drive_file(
+    client: Resource,
+    file_id: str,
+    parent_id: str,
+    previous_parents: list[str],
+) -> dict[str, Any]:
+
+    try:
+        return (
+            client.files()
+            .update(
+                fileId=file_id,
+                addParents=parent_id,
+                removeParents=",".join(previous_parents),
                 fields=DRIVE_FILES_FIELDS,
             )
             .execute()
