@@ -74,6 +74,7 @@ class GoogleAccount(Base):
     drive_files: Mapped[list["DriveFile"]] = relationship(
         back_populates="google_account",
         cascade="all, delete-orphan",
+        passive_deletes=True,
     )
 
     scopes: Mapped[str | None] = mapped_column(

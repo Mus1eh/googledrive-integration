@@ -155,3 +155,7 @@ class GoogleDriveDownloadNotSupportedError(BadRequestError):
 class GoogleDriveDownloadTooLargeError(PayloadTooLargeError):
     status_code = 413
     default_detail = "File exceeds the maximum allowed download size."
+
+
+class InvalidDriveDestinationError(BadRequestError):
+    default_detail = "The destination must be a valid folder."
