@@ -1,4 +1,6 @@
-from typing import Annotated
+from collections.abc import Iterator
+from typing import Annotated, BinaryIO
+from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
@@ -11,21 +13,30 @@ from fastapi import (
     UploadFile,
     status,
 )
+from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from app.core.config import settings
 from app.core.enums import OAuthPurpose
 from app.core.exceptions import GoogleOAuthExchangeError, InvalidOAuthStateError
+from app.core.limits import CHUNK_SIZE
 from app.dependencies.authentication import CurrentUser, DBSession
 from app.integrations.google.oauth import generate_authorization_url
 from app.schemas.drive import (
     DriveFileListResponse,
     DriveFileResponse,
     DriveFolderCreate,
+    DriveRenameRequest,
 )
-from app.schemas.google import GoogleAccountResponse, GoogleConnectResponse
+from app.schemas.google import (
+    GoogleAccountResponse,
+    GoogleConnectResponse,
+)
 from app.services.drive.files import (
+    download_google_file,
     get_google_files,
     list_google_files,
+    rename_google_file,
     upload_google_file,
 )
 from app.services.drive.folders import create_google_folder
@@ -36,6 +47,14 @@ from app.services.google_accounts.list_accounts import list_google_accounts
 from app.services.google_accounts.oauth_state import create_oauth_state
 
 router = APIRouter(prefix="/google", tags=["Google OAuth"])
+
+
+def stream_file(file: BinaryIO) -> Iterator[bytes]:
+    try:
+        while chunk := file.read(CHUNK_SIZE):
+            yield chunk
+    finally:
+        file.close()
 
 
 @router.post("/connect", response_model=GoogleConnectResponse)
@@ -228,4 +247,57 @@ def upload_google_drive_file(
         google_account_id=google_account_id,
         file=file,
         parent_id=parent_id,
+    )
+
+
+@router.get(
+    "/accounts/{google_account_id}/files/{file_id}/download",
+    response_class=StreamingResponse,
+)
+def download_google_drive_file(
+    google_account_id: int,
+    file_id: str,
+    db: DBSession,
+    current_user: CurrentUser,
+) -> StreamingResponse:
+
+    result = download_google_file(
+        db=db,
+        user_id=current_user.id,
+        google_account_id=google_account_id,
+        file_id=file_id,
+    )
+
+    encoded_filename = quote(result.filename, safe="")
+
+    return StreamingResponse(
+        content=stream_file(result.file),
+        media_type=result.mime_type,
+        headers={
+            "Content-Disposition": (f"attachment; filename*=UTF-8''{encoded_filename}"),
+            "Content-Length": str(result.size),
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+        },
+        background=BackgroundTask(result.file.close),
+    )
+
+
+@router.patch(
+    "/accounts/{google_account_id}/files/{file_id}/rename",
+    response_model=DriveFileResponse,
+)
+def rename_google_drive_file(
+    google_account_id: int,
+    file_id: str,
+    data: DriveRenameRequest,
+    db: DBSession,
+    current_user: CurrentUser,
+) -> DriveRenameRequest:
+    return rename_google_file(
+        db=db,
+        user_id=current_user.id,
+        google_account_id=google_account_id,
+        file_id=file_id,
+        data=data,
     )

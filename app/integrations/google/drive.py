@@ -192,3 +192,24 @@ def download_drive_file(
 
     except HttpError as exc:
         handle_drive_error(exc)
+
+
+def rename_drive_file(
+    client: Resource,
+    file_id: str,
+    name: str,
+) -> dict[str, Any]:
+
+    try:
+        return (
+            client.files()
+            .update(
+                fileId=file_id,
+                body={"name": name},
+                fields=DRIVE_FILES_FIELDS,
+            )
+            .execute()
+        )
+
+    except HttpError as exc:
+        handle_drive_error(exc)

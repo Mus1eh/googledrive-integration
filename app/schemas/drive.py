@@ -52,3 +52,15 @@ class DriveDownloadResult:
     filename: str
     mime_type: str
     size: int
+
+
+class DriveRenameRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=255)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def validate_name(cls, value):
+        if isinstance(value, str):
+            return value.strip()
+
+        return value
