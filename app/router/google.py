@@ -4,6 +4,7 @@ from urllib.parse import quote
 
 from fastapi import (
     APIRouter,
+    BackgroundTasks,
     Cookie,
     File,
     Form,
@@ -36,6 +37,7 @@ from app.schemas.google import (
     GoogleAccountResponse,
     GoogleConnectResponse,
 )
+from app.services.drive.background_sync import sync_in_background
 from app.services.drive.files import (
     download_google_file,
     get_google_files,
@@ -98,6 +100,7 @@ def connect_google(
 def google_callback(
     db: DBSession,
     response: Response,
+    background_tasks: BackgroundTasks,
     code: Annotated[str | None, Query()] = None,
     state: Annotated[str | None, Query()] = None,
     oauth_state: Annotated[str | None, Cookie(alias="google_connect_state")] = None,
@@ -121,6 +124,11 @@ def google_callback(
         code=code,
         state=state,
         browser_state=oauth_state,
+    )
+
+    # import the drive metadata after the response is sent
+    background_tasks.add_task(
+        sync_in_background, google_account.user_id, google_account.id
     )
 
     response.delete_cookie(

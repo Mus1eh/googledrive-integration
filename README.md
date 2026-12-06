@@ -73,8 +73,20 @@ Open the docs at http://localhost:8000/docs
    In Swagger click **Authorize** and paste the token.
 2. `POST /google/connect` returns an `authorization_url`. Open it in the browser,
    approve access, and Google sends you back to `/google/callback`.
+   The app then syncs your Drive metadata into the database in the background.
 3. `GET /google/accounts` to see your connected accounts and their ids.
 4. Use the Drive endpoints with that account id.
+
+## Demo frontend
+
+A simple page to try the API without Swagger: http://localhost:8000/ui/
+
+Register, login, click **Connect Google account** (the Google sign-in opens in a popup), then
+browse folders, search, sort, upload, download, rename, move, trash and create folders.
+Use the **Stored in database** tab to browse the saved metadata. Click **Sync metadata**
+first so the stored copy (and the folder list used by *Move*) is filled.
+
+It is a single file: `app/static/index.html`.
 
 ## Endpoints
 
@@ -134,6 +146,7 @@ app/
   integrations/    code that talks to Google
   models/          SQLAlchemy models
   schemas/         Pydantic schemas
+  static/          demo frontend (index.html)
 alembic/           migrations
 tests/
 docs/ARCHITECTURE.md

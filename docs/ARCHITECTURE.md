@@ -55,6 +55,9 @@ created/modified time, web link, trashed flag, `last_synced_at`, and `created_at
   trashed.
 - `POST /sync` walks the whole Drive and saves everything. Rows that were not returned by
   Drive any more are marked as trashed.
+- A sync also runs automatically in the background right after an account is connected
+  (FastAPI background task with its own DB session). If it fails it is only logged and the
+  user can run `POST /sync` again.
 - `GET /metadata` searches this stored copy without calling Google, so it is fast.
 
 **Trade-off:** the stored copy can be out of date if files change directly in Drive. Running
@@ -98,5 +101,5 @@ one place (`handle_drive_error`):
 
 ## Possible improvements
 
-- Run sync as a background job, and use Drive's `changes` API for incremental sync.
+- Use Drive's `changes` API for incremental sync.
 - Rate limiting and a frontend demo.
