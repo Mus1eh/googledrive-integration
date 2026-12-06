@@ -1,0 +1,499 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Drive Demo</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 960px; margin: 24px auto; padding: 0 12px; color: #222; }
+  h1 { font-size: 22px; }
+  .box { border: 1px solid #ddd; border-radius: 6px; padding: 12px; margin-bottom: 12px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-bottom: 8px; }
+  input, select, button { padding: 6px 8px; font-size: 14px; }
+  button { cursor: pointer; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { text-align: left; padding: 6px; border-bottom: 1px solid #eee; font-size: 14px; }
+  td.actions button { margin-right: 4px; }
+  .link { color: #1a56db; cursor: pointer; text-decoration: underline; background: none; border: 0; padding: 0; }
+  #msg { padding: 8px; border-radius: 4px; margin-bottom: 12px; display: none; }
+  #msg.error { background: #fde8e8; display: block; }
+  #msg.ok { background: #e6f4ea; display: block; }
+  .muted { color: #777; font-size: 13px; }
+  .hidden { display: none; }
+</style>
+</head>
+<body>
+<h1>Google Drive Demo</h1>
+<div id="msg"></div>
+
+<!-- LOGIN -->
+<div id="authBox" class="box">
+  <div class="row">
+    <input id="username" placeholder="username or email">
+    <input id="email" placeholder="email (register only)">
+    <input id="password" type="password" placeholder="password">
+  </div>
+  <div class="row">
+    <button id="loginBtn">Login</button>
+    <button id="registerBtn">Register</button>
+  </div>
+</div>
+
+<!-- APP -->
+<div id="appBox" class="hidden">
+  <div class="box">
+    <div class="row">
+      <span id="who"></span>
+      <button id="logoutBtn">Logout</button>
+    </div>
+    <div class="row">
+      <select id="accountSelect"></select>
+      <button id="connectBtn">Connect Google account</button>
+      <button id="syncBtn">Sync metadata</button>
+    </div>
+  </div>
+
+  <div id="driveBox" class="hidden">
+    <div class="box">
+      <div class="row">
+        <button id="liveTab">Live from Drive</button>
+        <button id="dbTab">Stored in database</button>
+      </div>
+      <div class="row">
+        <input id="search" placeholder="search by name">
+        <select id="sortBy"></select>
+        <select id="sortOrder">
+          <option value="asc">asc</option>
+          <option value="desc">desc</option>
+        </select>
+        <button id="searchBtn">Search</button>
+      </div>
+      <div class="row">
+        <input id="newFolder" placeholder="new folder name">
+        <button id="folderBtn">Create folder</button>
+        <input id="uploadInput" type="file">
+        <button id="uploadBtn">Upload</button>
+      </div>
+      <div id="crumbs" class="muted"></div>
+    </div>
+
+    <div class="box">
+      <table>
+        <thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Modified</th><th></th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <div class="row" style="margin-top:8px">
+        <button id="prevBtn">&laquo; Prev</button>
+        <button id="nextBtn">Next &raquo;</button>
+        <span id="pageInfo" class="muted"></span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+const FOLDER = "application/vnd.google-apps.folder";
+const $ = (id) => document.getElementById(id);
+
+const state = {
+  mode: "live",           // "live" (Drive) or "db" (stored metadata)
+  accountId: null,
+  path: [{ id: "root", name: "My Drive" }],   // folder breadcrumb
+  tokens: [null],         // live mode: page tokens, one per page
+  page: 1,                // db mode
+  hasNext: false,
+};
+
+/* ---------- helpers ---------- */
+
+function show(text, type = "ok") {
+  const el = $("msg");
+  el.textContent = text;
+  el.className = type;
+}
+function clearMsg() { $("msg").className = ""; }
+
+function el(tag, props = {}, ...children) {
+  const node = document.createElement(tag);
+  Object.assign(node, props);
+  node.append(...children);
+  return node;
+}
+
+function formatSize(n) {
+  if (n === null || n === undefined) return "";
+  if (n < 1024) return n + " B";
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+  return (n / 1024 / 1024).toFixed(1) + " MB";
+}
+
+/* ---------- api ---------- */
+
+async function refreshTokens() {
+  const refresh = localStorage.getItem("refresh_token");
+  if (!refresh) return false;
+  const res = await fetch("/auth/refresh", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ refresh_token: refresh }),
+  });
+  if (!res.ok) return false;
+  saveTokens(await res.json());
+  return true;
+}
+
+function saveTokens(t) {
+  localStorage.setItem("access_token", t.access_token);
+  localStorage.setItem("refresh_token", t.refresh_token);
+}
+
+async function api(path, options = {}, retry = true) {
+  const headers = { ...(options.headers || {}) };
+  const token = localStorage.getItem("access_token");
+  if (token) headers.Authorization = "Bearer " + token;
+
+  const res = await fetch(path, { ...options, headers });
+
+  if (res.status === 401 && retry && (await refreshTokens())) {
+    return api(path, options, false);
+  }
+  if (!res.ok) {
+    let detail = res.statusText;
+    try {
+      const body = await res.json();
+      detail = typeof body.detail === "string" ? body.detail : JSON.stringify(body.detail);
+    } catch (_) {}
+    throw new Error(detail);
+  }
+  return res;
+}
+
+async function json(path, options) {
+  const res = await api(path, options);
+  return res.status === 204 ? null : res.json();
+}
+
+const base = () => `/google/accounts/${state.accountId}`;
+
+/* ---------- auth ---------- */
+
+async function login() {
+  const body = new URLSearchParams({
+    username: $("username").value,
+    password: $("password").value,
+  });
+  const res = await fetch("/auth/login", { method: "POST", body });
+  if (!res.ok) throw new Error((await res.json()).detail || "Login failed");
+  saveTokens(await res.json());
+  await start();
+}
+
+async function register() {
+  await json("/auth/register", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      username: $("username").value,
+      email: $("email").value,
+      password: $("password").value,
+    }),
+  });
+  show("Registered. You can login now.");
+}
+
+async function logout() {
+  const refresh = localStorage.getItem("refresh_token");
+  try {
+    await api("/auth/logout", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ refresh_token: refresh }),
+    });
+  } catch (_) {}
+  localStorage.clear();
+  $("appBox").classList.add("hidden");
+  $("authBox").classList.remove("hidden");
+}
+
+async function start() {
+  const me = await json("/auth/me");
+  $("who").textContent = "Logged in as " + me.username;
+  $("authBox").classList.add("hidden");
+  $("appBox").classList.remove("hidden");
+  clearMsg();
+  await loadAccounts();
+}
+
+/* ---------- accounts ---------- */
+
+async function loadAccounts() {
+  const accounts = await json("/google/accounts");
+  const select = $("accountSelect");
+  select.replaceChildren(...accounts.map((a) => el("option", { value: a.id, textContent: a.google_email })));
+  $("driveBox").classList.toggle("hidden", accounts.length === 0);
+  if (accounts.length === 0) {
+    state.accountId = null;
+    show("No Google account connected yet. Click 'Connect Google account'.");
+    return;
+  }
+  state.accountId = Number(select.value);
+  resetBrowse();
+  await load();
+}
+
+async function connect() {
+  const { authorization_url } = await json("/google/connect", { method: "POST" });
+  const popup = window.open(authorization_url, "connect", "width=520,height=700");
+  show("Finish the Google sign-in in the popup...");
+  const timer = setInterval(async () => {
+    if (popup && !popup.closed) return;
+    clearInterval(timer);
+    await loadAccounts();
+  }, 1000);
+}
+
+async function sync() {
+  show("Syncing... this can take a while for a big Drive.");
+  const r = await json(`${base()}/sync`, { method: "POST" });
+  show(`Synced ${r.synced} files, ${r.marked_trashed} marked as trashed.`);
+  if (state.mode === "db") await load();
+}
+
+/* ---------- listing ---------- */
+
+function resetBrowse() {
+  state.path = [{ id: "root", name: "My Drive" }];
+  state.tokens = [null];
+  state.page = 1;
+}
+
+const rootIds = {};
+async function realRootId() {
+  if (!rootIds[state.accountId]) {
+    rootIds[state.accountId] = (await json(`${base()}/files/root`)).id;
+  }
+  return rootIds[state.accountId];
+}
+
+function currentFolder() { return state.path[state.path.length - 1].id; }
+
+function setSortOptions() {
+  const live = [["name_natural", "name"], ["modifiedTime", "modified"], ["createdTime", "created"], ["quotaBytesUsed", "size"], ["folder", "folders first"]];
+  const db = [["name", "name"], ["modified_time", "modified"], ["created_time", "created"], ["size", "size"], ["last_synced_at", "last synced"]];
+  const options = state.mode === "live" ? live : db;
+  $("sortBy").replaceChildren(...options.map(([v, t]) => el("option", { value: v, textContent: t })));
+}
+
+async function load() {
+  if (!state.accountId) return;
+  const params = new URLSearchParams({
+    parent_id: currentFolder(),
+    sort_by: $("sortBy").value,
+    sort_order: $("sortOrder").value,
+  });
+  if ($("search").value.trim()) params.set("name", $("search").value.trim());
+
+  let files, nextExists;
+
+  if (state.mode === "live") {
+    params.set("page_size", "25");
+    const token = state.tokens[state.tokens.length - 1];
+    if (token) params.set("page_token", token);
+    const data = await json(`${base()}/files?${params}`);
+    files = data.files;
+    nextExists = Boolean(data.next_page_token);
+    state.nextToken = data.next_page_token;
+    $("pageInfo").textContent = `page ${state.tokens.length}`;
+  } else {
+    params.set("page_size", "25");
+    params.set("page", state.page);
+    // the database stores the real id of the root folder, not the word "root"
+    if (currentFolder() === "root") params.set("parent_id", await realRootId());
+    // searching in the database searches everywhere, browsing uses the folder
+    if (params.has("name")) params.delete("parent_id");
+    const data = await json(`${base()}/metadata?${params}`);
+    files = data.items;
+    nextExists = state.page * data.page_size < data.total;
+    $("pageInfo").textContent = `page ${state.page} - ${data.total} files`;
+  }
+
+  state.hasNext = nextExists;
+  $("prevBtn").disabled = (state.mode === "live" ? state.tokens.length : state.page) <= 1;
+  $("nextBtn").disabled = !nextExists;
+  renderCrumbs();
+  renderRows(files);
+}
+
+function renderCrumbs() {
+  const nodes = [];
+  state.path.forEach((folder, i) => {
+    if (i > 0) nodes.push(" / ");
+    const b = el("button", { className: "link", textContent: folder.name });
+    b.onclick = () => { state.path = state.path.slice(0, i + 1); state.tokens = [null]; state.page = 1; load().catch(fail); };
+    nodes.push(b);
+  });
+  $("crumbs").replaceChildren(...nodes);
+}
+
+function renderRows(files) {
+  const rows = files.map((f) => {
+    const isFolder = f.mime_type === FOLDER;
+
+    const nameCell = el("td");
+    if (isFolder) {
+      const open = el("button", { className: "link", textContent: "📁 " + f.name });
+      open.onclick = () => {
+        state.path.push({ id: f.id, name: f.name });
+        $("search").value = "";
+        state.tokens = [null];
+        state.page = 1;
+        load().catch(fail);
+      };
+      nameCell.append(open);
+    } else {
+      nameCell.append(f.name);
+    }
+
+    const actions = el("td", { className: "actions" });
+    if (!isFolder) actions.append(button("Download", () => download(f)));
+    actions.append(button("Rename", () => rename(f)), button("Move", () => move(f)), button("Trash", () => trash(f)));
+
+    return el("tr", {},
+      nameCell,
+      el("td", { textContent: isFolder ? "folder" : f.mime_type }),
+      el("td", { textContent: formatSize(f.size) }),
+      el("td", { textContent: f.modified_time ? new Date(f.modified_time).toLocaleString() : "" }),
+      actions,
+    );
+  });
+
+  if (rows.length === 0) {
+    rows.push(el("tr", {}, el("td", { colSpan: 5, className: "muted", textContent: "No files." })));
+  }
+  $("rows").replaceChildren(...rows);
+}
+
+function button(text, onclick) {
+  return el("button", { textContent: text, onclick: () => onclick().catch(fail) });
+}
+
+/* ---------- file actions ---------- */
+
+async function download(f) {
+  const res = await api(`${base()}/files/${encodeURIComponent(f.id)}/download`);
+  const blob = await res.blob();
+  // the server may add an extension (e.g. Google Docs -> .docx)
+  const disposition = res.headers.get("Content-Disposition") || "";
+  const match = disposition.match(/filename\*=UTF-8''(.+)$/);
+  const filename = match ? decodeURIComponent(match[1]) : f.name;
+  const link = el("a", { href: URL.createObjectURL(blob), download: filename });
+  link.click();
+  URL.revokeObjectURL(link.href);
+}
+
+async function rename(f) {
+  const name = prompt("New name:", f.name);
+  if (!name || name === f.name) return;
+  await json(`${base()}/files/${encodeURIComponent(f.id)}/rename`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name }),
+  });
+  show("Renamed.");
+  await load();
+}
+
+async function move(f) {
+  // folders come from the stored metadata, so run "Sync metadata" first
+  const data = await json(`${base()}/metadata?folders_only=true&page_size=200&sort_by=name`);
+  const folders = data.items.filter((x) => x.id !== f.id);
+  const list = ["0: My Drive (root)", ...folders.map((x, i) => `${i + 1}: ${x.name}`)].join("\n");
+  const choice = prompt(`Move "${f.name}" to which folder? Enter a number:\n\n${list}`);
+  if (choice === null || choice === "") return;
+  const index = Number(choice);
+  if (!Number.isInteger(index) || index < 0 || index > folders.length) throw new Error("Invalid choice");
+  const parent_id = index === 0 ? "root" : folders[index - 1].id;
+  await json(`${base()}/files/${encodeURIComponent(f.id)}/move`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ parent_id }),
+  });
+  show("Moved.");
+  await load();
+}
+
+async function trash(f) {
+  if (!confirm(`Move "${f.name}" to the trash?`)) return;
+  await json(`${base()}/files/${encodeURIComponent(f.id)}`, { method: "DELETE" });
+  show("Moved to trash.");
+  await load();
+}
+
+async function createFolder() {
+  const name = $("newFolder").value.trim();
+  if (!name) return;
+  await json(`${base()}/folders`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, parent_id: currentFolder() }),
+  });
+  $("newFolder").value = "";
+  show("Folder created.");
+  await load();
+}
+
+async function upload() {
+  const file = $("uploadInput").files[0];
+  if (!file) return show("Choose a file first.", "error");
+  const form = new FormData();
+  form.append("file", file);
+  form.append("parent_id", currentFolder());
+  show("Uploading...");
+  await json(`${base()}/files/upload`, { method: "POST", body: form });
+  $("uploadInput").value = "";
+  show("Uploaded.");
+  await load();
+}
+
+/* ---------- wiring ---------- */
+
+function fail(err) { show(err.message, "error"); }
+
+function setMode(mode) {
+  state.mode = mode;
+  resetBrowse();
+  setSortOptions();
+  $("liveTab").disabled = mode === "live";
+  $("dbTab").disabled = mode === "db";
+  load().catch(fail);
+}
+
+$("loginBtn").onclick = () => login().catch(fail);
+$("registerBtn").onclick = () => register().catch(fail);
+$("logoutBtn").onclick = () => logout();
+$("connectBtn").onclick = () => connect().catch(fail);
+$("syncBtn").onclick = () => sync().catch(fail);
+$("accountSelect").onchange = () => { state.accountId = Number($("accountSelect").value); resetBrowse(); load().catch(fail); };
+$("liveTab").onclick = () => setMode("live");
+$("dbTab").onclick = () => setMode("db");
+$("searchBtn").onclick = () => { state.tokens = [null]; state.page = 1; load().catch(fail); };
+$("folderBtn").onclick = () => createFolder().catch(fail);
+$("uploadBtn").onclick = () => upload().catch(fail);
+
+$("nextBtn").onclick = () => {
+  if (state.mode === "live") state.tokens.push(state.nextToken);
+  else state.page += 1;
+  load().catch(fail);
+};
+$("prevBtn").onclick = () => {
+  if (state.mode === "live") state.tokens.pop();
+  else state.page -= 1;
+  load().catch(fail);
+};
+
+setSortOptions();
+$("liveTab").disabled = true;
+if (localStorage.getItem("access_token")) start().catch(() => logout());
+</script>
+</body>
+</html>
