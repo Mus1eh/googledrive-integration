@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from datetime import UTC
 from typing import Any, BinaryIO
 
 from google.oauth2.credentials import Credentials
@@ -5,15 +7,11 @@ from googleapiclient.discovery import Resource, build
 from googleapiclient.errors import HttpError
 from googleapiclient.http import MediaIoBaseDownload, MediaIoBaseUpload
 
-from app.core.exceptions import (
-    GoogleDriveAccessDeniedError,
-    GoogleDriveAPIError,
-    GoogleDriveDownloadTooLargeError,
-    GoogleDriveFileNotFoundError,
-    GoogleReconnectionRequiredError,
-)
+from app.core.enums import SortOrder
+from app.core.exceptions import GoogleDriveDownloadTooLargeError
 from app.core.limits import CHUNK_SIZE, MAX_DOWNLOAD_SIZE
 from app.integrations.google.errors import handle_drive_error
+from app.schemas.drive import DriveFileFilters
 
 DRIVE_FILES_FIELDS = (
     "id,name,mimeType,size,parents,createdTime,modifiedTime,webViewLink,trashed"
@@ -49,25 +47,53 @@ def build_drive_client(credentials: Credentials) -> Resource:
     )
 
 
+def build_drive_query(filters: DriveFileFilters) -> str:
+
+    conditions = ["trashed = false"]
+
+    if filters.parent_id is not None:
+        parent_id = escape_query_value(filters.parent_id)
+        conditions.append(f"'{parent_id}' in parents")
+
+    if filters.name is not None:
+        name = escape_query_value(filters.name)
+        conditions.append(f"name contains '{name}'")
+
+    if filters.mime_type is not None:
+        mime_type = escape_query_value(filters.mime_type)
+        conditions.append(f"mimeType = '{mime_type}'")
+
+    if filters.modified_after is not None:
+        modified_after = filters.modified_after.astimezone(UTC).isoformat()
+        conditions.append(f"modifiedTime > '{modified_after}'")
+
+    if filters.modified_before is not None:
+        modified_before = filters.modified_before.astimezone(UTC).isoformat()
+        conditions.append(f"modifiedTime < '{modified_before}'")
+
+    return " and ".join(conditions)
+
+
+def build_drive_order_by(filters: DriveFileFilters) -> str:
+    if filters.sort_order == SortOrder.DESCENDING:
+        return f"{filters.sort_by.value} desc"
+
+    return filters.sort_by.value
+
+
 def list_drive_files(
     client: Resource,
-    page_size: int = 100,
-    page_token: str | None = None,
-    parent_id: str | None = None,
+    filters: DriveFileFilters,
 ) -> dict[str, Any]:
-    query = "trashed = false"
-
-    if parent_id is not None:
-        escaped_parent_id = escape_query_value(parent_id)
-        query += f"and '{escaped_parent_id}' in parents"
 
     try:
         return (
             client.files()
             .list(
-                q=query,
-                pageSize=page_size,
-                pageToken=page_token,
+                q=build_drive_query(filters),
+                orderBy=build_drive_order_by(filters),
+                pageSize=filters.page_size,
+                pageToken=filters.page_token,
                 fields=f"nextPageToken,files({DRIVE_FILES_FIELDS})",
             )
             .execute()
@@ -75,6 +101,37 @@ def list_drive_files(
 
     except HttpError as exc:
         handle_drive_error(exc)
+
+
+def iter_drive_file_pages(
+    client: Resource,
+    page_size: int = 1000,
+) -> Iterator[list[dict[str, Any]]]:
+    """Yield every non-trashed file the account can see, one API page at a time."""
+
+    page_token: str | None = None
+
+    while True:
+        try:
+            result = (
+                client.files()
+                .list(
+                    q="trashed = false",
+                    pageSize=page_size,
+                    pageToken=page_token,
+                    fields=f"nextPageToken,files({DRIVE_FILES_FIELDS})",
+                )
+                .execute()
+            )
+        except HttpError as exc:
+            handle_drive_error(exc)
+
+        yield result.get("files", [])
+
+        page_token = result.get("nextPageToken")
+
+        if page_token is None:
+            return
 
 
 def get_drive_files(
@@ -92,17 +149,7 @@ def get_drive_files(
         )
 
     except HttpError as exc:
-        status_code = exc.resp.status
-
-        if status_code == 401:
-            raise GoogleReconnectionRequiredError() from exc
-        if status_code == 403:
-            raise GoogleDriveAccessDeniedError() from exc
-
-        if status_code == 404:
-            raise GoogleDriveFileNotFoundError() from exc
-
-        raise GoogleDriveAPIError() from exc
+        handle_drive_error(exc)
 
 
 def create_drive_folder(
@@ -206,6 +253,26 @@ def rename_drive_file(
             .update(
                 fileId=file_id,
                 body={"name": name},
+                fields=DRIVE_FILES_FIELDS,
+            )
+            .execute()
+        )
+
+    except HttpError as exc:
+        handle_drive_error(exc)
+
+
+def trash_drive_file(
+    client: Resource,
+    file_id: str,
+) -> dict[str, Any]:
+
+    try:
+        return (
+            client.files()
+            .update(
+                fileId=file_id,
+                body={"trashed": True},
                 fields=DRIVE_FILES_FIELDS,
             )
             .execute()

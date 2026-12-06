@@ -8,6 +8,7 @@ from app.schemas.drive import (
     DriveFileResponse,
     DriveFolderCreate,
 )
+from app.services.drive.metadata import save_drive_metadata
 from app.services.google_accounts.refresh import (
     get_valid_google_credentials,
 )
@@ -33,4 +34,7 @@ def create_google_folder(
             parent_id=data.parent_id,
         )
 
-    return DriveFileResponse.model_validate(result)
+    folder = DriveFileResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, [folder])
+
+    return folder

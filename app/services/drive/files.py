@@ -1,3 +1,4 @@
+from datetime import UTC, datetime
 from tempfile import SpooledTemporaryFile
 
 from fastapi import UploadFile
@@ -17,28 +18,40 @@ from app.integrations.google.drive import (
     build_drive_client,
     download_drive_file,
     get_drive_files,
+    iter_drive_file_pages,
     list_drive_files,
     move_drive_file,
     rename_drive_file,
+    trash_drive_file,
     upload_drive_file,
 )
 from app.schemas.drive import (
     DriveDownloadResult,
+    DriveFileFilters,
     DriveFileListResponse,
     DriveFileResponse,
     DriveMoveRequest,
     DriveRenameRequest,
+    DriveSyncResponse,
+    StoredFileFilters,
+    StoredFileListResponse,
 )
+from app.services.drive.metadata import (
+    mark_unsynced_as_trashed,
+    query_stored_files,
+    save_drive_metadata,
+)
+from app.services.google_accounts.get_account import get_google_account
 from app.services.google_accounts.refresh import get_valid_google_credentials
+
+SPOOL_MEMORY_LIMIT = 10 * 1024 * 1024  # larger downloads spill to disk
 
 
 def list_google_files(
     db: Session,
     user_id: int,
     google_account_id: int,
-    page_size: int = 100,
-    page_token: str | None = None,
-    parent_id: str | None = None,
+    filters: DriveFileFilters,
 ) -> DriveFileListResponse:
 
     credentials = get_valid_google_credentials(
@@ -50,12 +63,13 @@ def list_google_files(
     with build_drive_client(credentials) as client:
         result = list_drive_files(
             client=client,
-            page_size=page_size,
-            page_token=page_token,
-            parent_id=parent_id,
+            filters=filters,
         )
 
-    return DriveFileListResponse.model_validate(result)
+    response = DriveFileListResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, response.files)
+
+    return response
 
 
 def get_google_files(
@@ -74,7 +88,10 @@ def get_google_files(
     with build_drive_client(credentials) as client:
         result = get_drive_files(client=client, files_id=file_id)
 
-    return DriveFileResponse.model_validate(result)
+    file = DriveFileResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, [file])
+
+    return file
 
 
 def upload_google_file(
@@ -116,7 +133,10 @@ def upload_google_file(
             parent_id=parent_id,
         )
 
-    return DriveFileResponse.model_validate(result)
+    uploaded = DriveFileResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, [uploaded])
+
+    return uploaded
 
 
 def download_google_file(
@@ -132,7 +152,7 @@ def download_google_file(
         google_account_id=google_account_id,
     )
 
-    destination = SpooledTemporaryFile(max_size=MAX_DOWNLOAD_SIZE, mode="w+b")  # NOQA : SIM115
+    destination = SpooledTemporaryFile(max_size=SPOOL_MEMORY_LIMIT, mode="w+b")  # NOQA : SIM115
 
     try:
         with build_drive_client(credentials) as client:
@@ -206,7 +226,10 @@ def rename_google_file(
             name=data.name,
         )
 
-    return DriveFileResponse.model_validate(result)
+    renamed = DriveFileResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, [renamed])
+
+    return renamed
 
 
 def move_google_file(
@@ -224,19 +247,13 @@ def move_google_file(
     )
 
     with build_drive_client(credentials) as client:
-        metadata = get_drive_files(
-            client=client,
-            files_id=data.parent_id,
+        file = DriveFileResponse.model_validate(
+            get_drive_files(client=client, files_id=file_id)
         )
 
-        file = DriveFileResponse.model_validate(metadata)
-
-        destination_metadata = get_drive_files(
-            client=client,
-            files_id=file_id,
+        destination = DriveFileResponse.model_validate(
+            get_drive_files(client=client, files_id=data.parent_id)
         )
-
-        destination = DriveFileResponse.model_validate(destination_metadata)
 
         if destination.mime_type != FOLDER_MIME_TYPE:
             raise InvalidDriveDestinationError()
@@ -246,14 +263,82 @@ def move_google_file(
                 "The destination folder cannot be the same as the file."
             )
 
-        if destination in file.parents:
+        if file.parents == [destination.id]:
+            save_drive_metadata(db, google_account_id, [file])
             return file
 
         result = move_drive_file(
             client=client,
             file_id=file_id,
-            parent_id=data.parent_id,
+            parent_id=destination.id,
             previous_parents=file.parents,
         )
 
-        return DriveFileResponse.model_validate(result)
+    moved = DriveFileResponse.model_validate(result)
+    save_drive_metadata(db, google_account_id, [moved])
+
+    return moved
+
+
+def trash_google_file(
+    db: Session,
+    user_id: int,
+    google_account_id: int,
+    file_id: str,
+) -> None:
+
+    credentials = get_valid_google_credentials(
+        db=db,
+        user_id=user_id,
+        google_account_id=google_account_id,
+    )
+
+    with build_drive_client(credentials) as client:
+        result = trash_drive_file(client=client, file_id=file_id)
+
+    save_drive_metadata(
+        db, google_account_id, [DriveFileResponse.model_validate(result)]
+    )
+
+
+def sync_google_drive(
+    db: Session,
+    user_id: int,
+    google_account_id: int,
+) -> DriveSyncResponse:
+    """Full sync: store every file Drive returns, then flag rows it no longer has."""
+
+    credentials = get_valid_google_credentials(
+        db=db,
+        user_id=user_id,
+        google_account_id=google_account_id,
+    )
+
+    started_at = datetime.now(UTC)
+    synced = 0
+
+    with build_drive_client(credentials) as client:
+        for page in iter_drive_file_pages(client):
+            files = [DriveFileResponse.model_validate(item) for item in page]
+            save_drive_metadata(db, google_account_id, files)
+            synced += len(files)
+
+    marked_trashed = mark_unsynced_as_trashed(db, google_account_id, started_at)
+
+    return DriveSyncResponse(
+        synced=synced,
+        marked_trashed=marked_trashed,
+        synced_at=started_at,
+    )
+
+
+def list_stored_files(
+    db: Session,
+    user_id: int,
+    google_account_id: int,
+    filters: StoredFileFilters,
+) -> StoredFileListResponse:
+
+    get_google_account(db=db, user_id=user_id, google_account_id=google_account_id)
+
+    return query_stored_files(db, google_account_id, filters)

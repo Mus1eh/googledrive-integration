@@ -1,7 +1,11 @@
 from typing import Annotated
 
 from fastapi import Depends
-from fastapi.security import OAuth2PasswordBearer
+from fastapi.security import (
+    HTTPAuthorizationCredentials,
+    HTTPBearer,
+    OAuth2PasswordBearer,
+)
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -9,14 +13,35 @@ from app.core.exceptions import InvalidCredentialsError
 from app.core.security import Token
 from app.models.user import User
 
-oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login")
+oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/auth/login", auto_error=False)
 
-AcessToken = Annotated[str, Depends(oauth2_scheme)]
+bearer_scheme = HTTPBearer(auto_error=False, bearerFormat="JWT")
+
+OAuth2Token = Annotated[str | None, Depends(oauth2_scheme)]
+
+BearerToken = Annotated[HTTPAuthorizationCredentials | None, Depends(bearer_scheme)]
+
 DBSession = Annotated[Session, Depends(get_db)]
 
 
+def get_access_token(
+    oauth2_token: OAuth2Token,
+    bearer_token: BearerToken,
+) -> str:
+    if oauth2_token:
+        return oauth2_token
+
+    if bearer_token:
+        return bearer_token.credentials
+
+    raise InvalidCredentialsError()
+
+
+AccessToken = Annotated[str, Depends(get_access_token)]
+
+
 def get_current_user(
-    token: AcessToken,
+    token: AccessToken,
     db: DBSession,
 ) -> User:
     try:
